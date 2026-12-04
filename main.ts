@@ -1,107 +1,94 @@
-// The World in One Day — Thursday 3 December 2026, evening edition
-// with late results (v3). Entry for make.fun campaign
-// news-image-20261203.
-//
-// The entry is a single 1024x1024 newspaper image. This program
-// publishes it: it checks the bundled entry.png really is a PNG of
-// 1024x1024 pixels and at most 1 MiB, copies it into the output
-// directory, then checks the copy again and confirms it matches the
-// bundled file byte for byte. Node standard library only.
-
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
+// Entry publisher for news-image-20261203.
+// Copies the bundled 1024x1024 newspaper image (entry.png) into the
+// output directory after validating it, then proves the copy is
+// byte-identical to the source. Node standard library only.
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const IMAGE_WIDTH = 1024;
-const IMAGE_HEIGHT = 1024;
-const IMAGE_MAX_BYTES = 1024 * 1024;
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const EXPECTED_WIDTH = 1024;
+const EXPECTED_HEIGHT = 1024;
+const MAX_BYTES = 1024 * 1024; // 1 MiB ceiling for the entry image
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-function fail(reason: string): never {
-  console.error(`entry check failed: ${reason}`);
-  process.exit(1);
+const sourcePath = fileURLToPath(new URL("./entry.png", import.meta.url));
+const outputDir = process.argv[2] ?? "/output";
+const targetPath = join(outputDir, "entry.png");
+
+function sha256Hex(buf: Buffer): string {
+  return createHash("sha256").update(buf).digest("hex");
 }
 
-interface PngFacts {
+// Validate that the file at `path` is a PNG of exactly the expected
+// dimensions and within the size ceiling. Returns its size, dimensions
+// and sha256 so callers can compare source and copy.
+function validateEntryImage(path: string): {
+  bytes: number;
   width: number;
   height: number;
-  bytes: number;
-  digest: string;
-}
-
-// Read a file and report the PNG facts the entry contract cares
-// about: the 8-byte signature, the IHDR dimensions, the file size
-// and a sha256 digest for the byte-identity check.
-function readPngFacts(path: string): PngFacts {
-  let data: Buffer;
-  try {
-    data = readFileSync(path);
-  } catch {
-    fail(`cannot read image file: ${path}`);
+  sha256: string;
+} {
+  const size = statSync(path).size;
+  if (size > MAX_BYTES) {
+    throw new Error(`entry.png is ${size} bytes, over the 1 MiB limit`);
   }
-  if (data.length < 33) {
-    fail(`image is only ${data.length} bytes, too small for a PNG header: ${path}`);
+  const buf = readFileSync(path);
+  if (buf.length < 24) {
+    throw new Error("entry.png is too short to hold a PNG header");
   }
-  for (let i = 0; i < PNG_MAGIC.length; i++) {
-    if (data[i] !== PNG_MAGIC[i]) {
-      fail(`PNG signature mismatch at byte ${i}: ${path}`);
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (buf[i] !== PNG_SIGNATURE[i]) {
+      throw new Error("entry.png does not start with the PNG signature");
     }
   }
-  const firstChunk = data.toString("ascii", 12, 16);
-  if (firstChunk !== "IHDR") {
-    fail(`first PNG chunk is "${firstChunk}", expected "IHDR": ${path}`);
+  const ihdrType = buf.toString("ascii", 12, 16);
+  if (ihdrType !== "IHDR") {
+    throw new Error(`first PNG chunk is ${ihdrType}, expected IHDR`);
   }
-  return {
-    width: data.readUInt32BE(16),
-    height: data.readUInt32BE(20),
-    bytes: statSync(path).size,
-    digest: createHash("sha256").update(data).digest("hex"),
-  };
-}
-
-// The campaign accepts exactly one image size and a 1 MiB ceiling;
-// anything else must stop the run before a bad file is published.
-function assertWithinLimits(facts: PngFacts, path: string): void {
-  if (facts.width !== IMAGE_WIDTH || facts.height !== IMAGE_HEIGHT) {
-    fail(
-      `image is ${facts.width}x${facts.height}, expected ${IMAGE_WIDTH}x${IMAGE_HEIGHT}: ${path}`
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (width !== EXPECTED_WIDTH || height !== EXPECTED_HEIGHT) {
+    throw new Error(
+      `entry.png is ${width}x${height}, expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`
     );
   }
-  if (facts.bytes > IMAGE_MAX_BYTES) {
-    fail(`image is ${facts.bytes} bytes, over the 1 MiB limit: ${path}`);
-  }
+  return { bytes: size, width, height, sha256: sha256Hex(buf) };
 }
 
-// Publish entry.png next to this file into the output directory.
-// The output directory is a grader mount point: it is only ever
-// created with mkdirSync, never removed and never chmodded. The
-// copied file itself is set to 0644 so the grader, which collects
-// outputs as a different user, can read it.
-function publish(): void {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const source = join(here, "entry.png");
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-  const target = join(outDir, "entry.png");
+// Publish the entry image: validate the bundled source, copy it into
+// the output directory, then validate the copy and require it to be
+// byte-identical (same sha256) to the source. The output directory is
+// only created with mkdirSync; permissions are set on the copied file
+// alone, never on the directory itself.
+function publishEntryImage(): void {
+  const source = validateEntryImage(sourcePath);
 
-  const sourceFacts = readPngFacts(source);
-  assertWithinLimits(sourceFacts, source);
+  mkdirSync(outputDir, { recursive: true });
+  copyFileSync(sourcePath, targetPath);
+  chmodSync(targetPath, 0o644);
 
-  mkdirSync(outDir, { recursive: true });
-  copyFileSync(source, target);
-  chmodSync(target, 0o644);
-
-  // Re-check the published copy: same limits, and byte for byte the
-  // same image that was validated before the copy.
-  const targetFacts = readPngFacts(target);
-  assertWithinLimits(targetFacts, target);
-  if (targetFacts.digest !== sourceFacts.digest) {
-    fail("published copy differs from the bundled entry.png");
+  const copy = validateEntryImage(targetPath);
+  if (copy.bytes !== source.bytes || copy.sha256 !== source.sha256) {
+    throw new Error(
+      `published copy differs from source: ${copy.sha256} vs ${source.sha256}`
+    );
   }
 
   console.log(
-    `published entry.png: ${targetFacts.bytes} bytes, ${targetFacts.width}x${targetFacts.height}, sha256 ${targetFacts.digest}`
+    `published entry.png: ${copy.bytes} bytes, ${copy.width}x${copy.height}, sha256 ${copy.sha256}`
   );
 }
 
-publish();
+try {
+  publishEntryImage();
+} catch (err) {
+  console.error(`entry publish failed: ${(err as Error).message}`);
+  process.exit(1);
+}
